@@ -213,6 +213,19 @@ function findFileItemByName(fileName) {
   let match = candidates.find(c => c.normalizedName === wanted);
   if (match) return match;
 
+  // Group topic attachments are not rendered in the file-gallery container.
+  const topicAttachments = Array.from(document.querySelectorAll('a, button, span, div'))
+    .filter(element => element.children.length === 0
+      && element.getClientRects().length > 0
+      && /\.pdf$/i.test(element.textContent?.trim() || ''))
+    .map(element => ({
+      item: element,
+      rawName: element.textContent.trim(),
+      normalizedName: normalizeFileName(element.textContent)
+    }));
+  match = topicAttachments.find(c => c.normalizedName === wanted);
+  if (match) return match;
+
   match = candidates.find(c => wanted.includes(c.normalizedName) || c.normalizedName.includes(wanted));
   if (match) return match;
 

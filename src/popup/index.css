@@ -85,10 +85,12 @@ select { padding: 3px; font-size: 11px; border: 1px solid #ddd; border-radius: 3
 .audio-download-rules input { min-width: 0; padding: 3px; font-size: 11px; border: 1px solid #ddd; border-radius: 3px; box-sizing: border-box; }
 .audio-download-rules input[type="number"] { width: 70px; text-align: center; }
 .audio-download-rules select { width: 100%; }
+.audio-pdf-download-rules { grid-template-columns: 145px 145px minmax(100px, 1fr) 100px; }
 .audio-time-rules { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
 .audio-time-rules .setting-item { display: flex; align-items: center; gap: 3px; min-width: 0; white-space: nowrap; font-size: 11px; }
 .audio-time-rules input { flex: 1; min-width: 0; padding: 3px; font-size: 11px; border: 1px solid #ddd; border-radius: 3px; box-sizing: border-box; }
 .audio-control-bar { grid-template-columns: repeat(7, 1fr); }
+.audio-pdf-control-bar { grid-template-columns: repeat(6, 1fr); }
 .audio-btn { width: 100%; min-width: 0; padding: 6px 4px; font-size: 10px; white-space: nowrap; }
 .teal-btn { background: #009688; }
 .purple-btn { background: #673ab7; }

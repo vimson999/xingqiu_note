@@ -14,6 +14,7 @@
   <div class="tabs">
     <div class="tab active" data-tab="files">文件列表</div>
     <div class="tab" data-tab="audio">音频采集</div>
+    <div class="tab" data-tab="audio-pdf">音频PDF热度</div>
     <div class="tab" data-tab="doubao">豆包朗读</div>
     <div class="tab" data-tab="upload">上传辅助</div>
     <div class="tab" data-tab="logs">操作日志</div>
@@ -140,6 +141,53 @@
     <span class="col-status">操作</span>
   </div>    <ul id="audio-list" class="list">
       <li class="empty-hint">进入音频搜索页后点击“扫描”</li>
+    </ul>
+  </div>
+
+  <div id="tab-audio-pdf" class="tab-content">
+    <div class="audio-panel">
+      <div class="settings-bar audio-download-rules audio-pdf-download-rules">
+        <label class="setting-item">下载前 <input type="number" id="audio-pdf-download-limit" value="5" min="1"> 个</label>
+        <label class="setting-item">下载量 ≥ <input type="number" id="audio-pdf-min-count" value="10" min="0"></label>
+        <select id="audio-pdf-sort" title="音频PDF排序">
+          <option value="time_desc" selected>时间 ↓</option>
+          <option value="count_desc">下载量 ↓</option>
+        </select>
+        <select id="audio-pdf-variant" title="PDF 类型">
+          <option value="all" selected>全部</option>
+          <option value="original">原文</option>
+          <option value="summary">纪要</option>
+        </select>
+      </div>
+      <div class="settings-bar audio-time-rules">
+        <label class="setting-item">上传从 <input type="datetime-local" id="audio-pdf-upload-start-time"></label>
+        <label class="setting-item">上传到 <input type="datetime-local" id="audio-pdf-upload-end-time"></label>
+      </div>
+      <div class="control-bar audio-control-bar audio-pdf-control-bar">
+        <button id="btn-batch-audio-pdf" class="primary-btn audio-btn red-btn">开始下载</button>
+        <button id="btn-stop-audio-pdf" class="danger-btn audio-btn" style="display:none;">停止</button>
+        <button id="btn-retry-failed-audio-pdf" class="primary-btn audio-btn" style="background:#ff9800;">重下失败</button>
+        <button id="btn-sync-audio-pdf-history" class="primary-btn audio-btn teal-btn">同步历史</button>
+        <button id="btn-export-audio-pdf" class="primary-btn audio-btn blue-btn">导出 CSV</button>
+        <button id="btn-export-audio-pdf-json" class="primary-btn audio-btn teal-btn">导出 JSON</button>
+      </div>
+      <div id="audio-pdf-batch-progress" class="batch-progress" hidden aria-live="polite">
+        <span id="audio-pdf-batch-progress-text" class="batch-progress-text"></span>
+        <progress id="audio-pdf-batch-progress-bar" max="1" value="0"></progress>
+        <span id="audio-pdf-batch-progress-name" class="batch-progress-name"></span>
+      </div>
+    </div>
+    <div class="stats">
+      <span>已发现调研纪要 PDF: <b id="audio-pdf-found-count">0</b></span>
+    </div>
+    <div class="list-header file-item">
+      <span class="col-name">PDF 标题</span>
+      <span class="col-time">上传时间</span>
+      <span class="col-count">量</span>
+      <span class="col-status">操作</span>
+    </div>
+    <ul id="audio-pdf-list" class="list">
+      <li class="empty-hint">暂无调研纪要 PDF</li>
     </ul>
   </div>
 

@@ -5,6 +5,7 @@ import { mergeImportedFileItems, parseFileSearchResponse } from '../utils/file-r
 import { buildListJsonExport } from '../utils/list-json-export.mjs';
 import { getMp3VideoWorkflowDisplay } from '../utils/remote-history.mjs';
 import { compareDownloadItems, filterItemsByUploadRange, isWithinUploadRange, parseUploadTimeValue } from '../utils/download-selection.mjs';
+import { isResearchMemoPdf, matchesResearchPdfVariant } from '../utils/topic-tags.mjs';
 import { escapeHtml } from '../utils/html.mjs';
 import { initApiRecorderPanel } from './api-recorder-panel.mjs';
 import { LEGACY_GROUP_ID, pageGroupId, inGroup, wasDownloaded, historyInGroup } from '../utils/group-scope.mjs';
@@ -89,6 +90,17 @@ document.addEventListener('DOMContentLoaded', async () => {
   const btnSyncAudioHistory = document.getElementById('btn-sync-audio-history');
   const audioListEl = document.getElementById('audio-list');
 
+  // 音频关联 PDF 热度列表
+  const btnBatchAudioPdf = document.getElementById('btn-batch-audio-pdf');
+  const btnStopAudioPdf = document.getElementById('btn-stop-audio-pdf');
+  const btnRetryFailedAudioPdf = document.getElementById('btn-retry-failed-audio-pdf');
+  const btnSyncAudioPdfHistory = document.getElementById('btn-sync-audio-pdf-history');
+  const btnExportAudioPdf = document.getElementById('btn-export-audio-pdf');
+  const btnExportAudioPdfJson = document.getElementById('btn-export-audio-pdf-json');
+  const audioPdfSort = document.getElementById('audio-pdf-sort');
+  const audioPdfVariant = document.getElementById('audio-pdf-variant');
+  const audioPdfListEl = document.getElementById('audio-pdf-list');
+
   // 豆包朗读 tab 按钮
   const btnOpenDoubao = document.getElementById('btn-open-doubao');
   const btnDoubaoStatus = document.getElementById('btn-doubao-status');
@@ -134,11 +146,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     await chrome.storage.local.set(updates);
   }
 
-  function renderBatchProgress(kind, progress) {
+  function renderBatchProgress(kind, progress, progressKind = kind === 'file' ? 'file' : 'audio') {
     const container = document.getElementById(`${kind}-batch-progress`);
     if (!container) return;
     const total = Number(progress?.total) || 0;
-    const isRelevant = progress?.kind === (kind === 'file' ? 'file' : 'audio') && total > 0;
+    const isRelevant = progress?.kind === progressKind && total > 0;
     container.hidden = !isRelevant;
     if (!isRelevant) return;
 
@@ -235,13 +247,35 @@ document.addEventListener('DOMContentLoaded', async () => {
     setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
+  function getListExportSpec(kind) {
+    if (kind === 'audio') {
+      return {
+        itemsKey: 'pendingAudio',
+        historyKey: 'downloadedAudioHistory',
+        label: '音频',
+        filterFn: () => true,
+      };
+    }
+    if (kind === 'audio-pdf') {
+      return {
+        itemsKey: 'pendingFiles',
+        historyKey: 'downloadedHistory',
+        label: '音频PDF热度',
+        filterFn: isResearchMemoPdf,
+      };
+    }
+    return {
+      itemsKey: 'pendingFiles',
+      historyKey: 'downloadedHistory',
+      label: 'PDF',
+      filterFn: () => true,
+    };
+  }
+
   async function exportListJson(kind) {
-    const isAudio = kind === 'audio';
-    const itemsKey = isAudio ? 'pendingAudio' : 'pendingFiles';
-    const historyKey = isAudio ? 'downloadedAudioHistory' : 'downloadedHistory';
-    const label = isAudio ? '音频' : 'PDF';
-    const data = await getListData([itemsKey, historyKey]);
-    const items = data[itemsKey] || [];
+    const spec = getListExportSpec(kind);
+    const data = await getListData([spec.itemsKey, spec.historyKey]);
+    const items = (data[spec.itemsKey] || []).filter(spec.filterFn);
     if (items.length === 0) {
       alert('列表为空，无可导出数据');
       return;
@@ -250,11 +284,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     const payload = buildListJsonExport({
       kind,
       items,
-      downloadedNames: data[historyKey] || []
+      downloadedNames: data[spec.historyKey] || []
     });
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
     downloadJsonList(payload, `zsxq_${kind}_list_${timestamp}.json`);
-    await showLog(`${label} 列表 JSON 已导出：${items.length} 条。`);
+    await showLog(`${spec.label} 列表 JSON 已导出：${items.length} 条。`);
   }
 
   function getRemoteHistoryConfigFromForm() {
@@ -624,6 +658,99 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   };
 
+  btnBatchAudioPdf.onclick = async () => {
+    if (!confirm('是否开始批量下载调研纪要 PDF？')) return;
+    const limit = Number.parseInt(document.getElementById('audio-pdf-download-limit').value, 10) || 5;
+    const minCount = Number.parseInt(document.getElementById('audio-pdf-min-count').value, 10) || 0;
+    const uploadStartMs = getDateTimeInputMs('audio-pdf-upload-start-time');
+    const uploadEndMs = getDateTimeInputMs('audio-pdf-upload-end-time');
+    const data = await getListData(['pendingFiles', 'downloadedHistory']);
+    const downloadedHistory = data.downloadedHistory || [];
+    const candidates = filterItemsByUploadRange(
+      (data.pendingFiles || []).filter(item => (
+        isResearchMemoPdf(item) && matchesResearchPdfVariant(item, audioPdfVariant.value)
+        && item.status === 'pending'
+        && !wasDownloaded(downloadedHistory, item)
+        && (minCount <= 0 || (item.downloadCount || 0) >= minCount)
+      )),
+      uploadStartMs,
+      uploadEndMs
+    );
+    candidates.sort((a, b) => compareDownloadItems(a, b, audioPdfSort.value));
+    const selected = candidates.slice(0, limit);
+    if (selected.length === 0) {
+      alert('当前条件下没有待下载的调研纪要 PDF。');
+      return;
+    }
+    chrome.runtime.sendMessage({
+      type: 'START_BATCH_DOWNLOAD',
+      payload: {
+        limit: selected.length,
+        minCount,
+        uploadStartMs,
+        uploadEndMs,
+        sort: audioPdfSort.value,
+        filterNames: selected.map(item => item.name)
+      }
+    });
+  };
+
+  btnRetryFailedAudioPdf.onclick = async () => {
+    const minCount = Number.parseInt(document.getElementById('audio-pdf-min-count').value, 10) || 0;
+    const uploadStartMs = getDateTimeInputMs('audio-pdf-upload-start-time');
+    const uploadEndMs = getDateTimeInputMs('audio-pdf-upload-end-time');
+    const data = await getListData(['pendingFiles', 'downloadedHistory']);
+    const failedItems = filterItemsByUploadRange(
+      (data.pendingFiles || []).filter(item => (
+        isResearchMemoPdf(item) && matchesResearchPdfVariant(item, audioPdfVariant.value)
+        && item.status === 'failed'
+        && (minCount <= 0 || (item.downloadCount || 0) >= minCount)
+      )),
+      uploadStartMs,
+      uploadEndMs
+    );
+    if (failedItems.length === 0) {
+      alert('当前条件下没有失败的调研纪要 PDF。');
+      return;
+    }
+    if (!confirm(`是否重新下载 ${failedItems.length} 个失败的调研纪要 PDF？`)) return;
+    chrome.runtime.sendMessage({
+      type: 'START_RETRY_FAILED_DOWNLOAD',
+      payload: {
+        filterNames: failedItems.map(item => item.name),
+        minCount,
+        uploadStartMs,
+        uploadEndMs,
+        sort: audioPdfSort.value
+      }
+    });
+  };
+
+  btnStopAudioPdf.onclick = () => chrome.runtime.sendMessage({ type: 'STOP_BATCH_DOWNLOAD' });
+  btnSyncAudioPdfHistory.onclick = () => syncRemoteHistory('pdf', btnSyncAudioPdfHistory);
+
+  btnExportAudioPdf.onclick = async () => {
+    const { pendingFiles = [] } = await getListData('pendingFiles');
+    const items = pendingFiles.filter(isResearchMemoPdf);
+    if (items.length === 0) {
+      alert('列表为空，无可导出数据');
+      return;
+    }
+    const rows = [
+      '\ufeffPDF 标题,上传时间,下载量,状态',
+      ...items.map(item => [item.name, item.uploadTime || '', item.downloadCount || 0, item.status || 'pending']
+        .map(value => `"${String(value).replace(/"/g, '""')}"`).join(','))
+    ];
+    const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `zsxq_audio_pdf_heat_${Date.now()}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+  btnExportAudioPdfJson.onclick = () => exportListJson('audio-pdf');
+
   btnStopAudio.onclick = () => chrome.runtime.sendMessage({ type: 'STOP_BATCH_DOWNLOAD' });
 
   btnExportAudio.onclick = async () => {
@@ -840,10 +967,15 @@ document.addEventListener('DOMContentLoaded', async () => {
   ['audio-upload-start-time', 'audio-upload-end-time'].forEach(id => {
     document.getElementById(id)?.addEventListener('change', () => renderFromStorage());
   });
+  ['audio-pdf-upload-start-time', 'audio-pdf-upload-end-time'].forEach(id => {
+    document.getElementById(id)?.addEventListener('change', () => renderFromStorage());
+  });
   ['upload-start-time', 'upload-end-time'].forEach(id => {
     document.getElementById(id)?.addEventListener('change', () => renderFromStorage());
   });
   audioSort?.addEventListener('change', () => renderFromStorage());
+  audioPdfSort?.addEventListener('change', () => renderFromStorage());
+  audioPdfVariant?.addEventListener('change', () => renderFromStorage());
 
   // 6. 存储变化实时更新 UI
   chrome.storage.onChanged.addListener((changes) => {
@@ -864,6 +996,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     let files = data.pendingFiles || [];
     const downloadedHistory = data.downloadedHistory || [];
     const downloadedAudioHistory = data.downloadedAudioHistory || [];
+    let audioPdfItems = filterItemsByUploadRange(
+      (data.pendingFiles || []).filter(item => isResearchMemoPdf(item) && matchesResearchPdfVariant(item, audioPdfVariant.value)),
+      getDateTimeInputMs('audio-pdf-upload-start-time'),
+      getDateTimeInputMs('audio-pdf-upload-end-time')
+    );
+    audioPdfItems.sort((a, b) => compareDownloadItems(a, b, audioPdfSort.value));
     const audioUploadStartMs = getDateTimeInputMs('audio-upload-start-time');
     const audioUploadEndMs = getDateTimeInputMs('audio-upload-end-time');
     let audioItems = (data.pendingAudio || []).filter(a => (
@@ -880,8 +1018,14 @@ document.addEventListener('DOMContentLoaded', async () => {
       btnStopAudio.style.display = isDownloading ? 'inline-block' : 'none';
       if (btnRetryFailedAudio) btnRetryFailedAudio.style.display = isDownloading ? 'none' : 'inline-block';
     }
+    if (btnBatchAudioPdf && btnStopAudioPdf) {
+      btnBatchAudioPdf.style.display = isDownloading ? 'none' : 'inline-block';
+      btnStopAudioPdf.style.display = isDownloading ? 'inline-block' : 'none';
+      if (btnRetryFailedAudioPdf) btnRetryFailedAudioPdf.style.display = isDownloading ? 'none' : 'inline-block';
+    }
     renderBatchProgress('file', data.batchDownloadProgress);
     renderBatchProgress('audio', data.batchDownloadProgress);
+    renderBatchProgress('audio-pdf', data.batchDownloadProgress, 'file');
 
     // 1. 筛选
     const filterVal = selectInst.value;
@@ -924,6 +1068,32 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.querySelectorAll('.btn-single-dl').forEach(btn => {
       btn.onclick = (e) => chrome.runtime.sendMessage({ type: 'START_SINGLE_DOWNLOAD', payload: { fileName: e.target.dataset.name } });
     });
+
+    const audioPdfFoundCountEl = document.getElementById('audio-pdf-found-count');
+    if (audioPdfFoundCountEl) audioPdfFoundCountEl.innerText = audioPdfItems.length;
+    if (audioPdfListEl) {
+      audioPdfListEl.innerHTML = audioPdfItems.length === 0
+        ? '<li class="empty-hint">暂无调研纪要 PDF</li>'
+        : audioPdfItems.map(file => {
+          const isDownloaded = file.status === 'done' || wasDownloaded(downloadedHistory, file);
+          return `
+          <li class="file-item ${file.downloadCount >= 30 ? 'download-tier-30' : file.downloadCount >= 25 ? 'download-tier-25' : ''} ${isDownloaded ? 'downloaded' : ''}">
+            <span class="file-name" title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</span>
+            <span class="file-time">${escapeHtml(file.uploadTime || '-')}</span>
+            <span class="file-count ${file.downloadCount >= 30 ? 'count-high' : ''}">${escapeHtml(file.downloadCount || 0)}</span>
+            <div class="col-status">
+              ${isDownloaded ? '<span class="status-badge status-done">已下载</span>' : file.status === 'pending' ? `<button class="btn-single-dl" data-name="${escapeHtml(file.name)}">下载</button>` : `<span class="status-badge status-${escapeHtml(file.status)}">${escapeHtml(getStatusText(file.status))}</span>`}
+            </div>
+          </li>
+        `;
+        }).join('');
+      audioPdfListEl.querySelectorAll('.btn-single-dl').forEach(btn => {
+        btn.onclick = (event) => chrome.runtime.sendMessage({
+          type: 'START_SINGLE_DOWNLOAD',
+          payload: { fileName: event.currentTarget.dataset.name }
+        });
+      });
+    }
 
     // 日志展示
     const logs = data.logs || [];
