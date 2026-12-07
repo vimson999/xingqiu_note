@@ -191,3 +191,11 @@ test('marks a newly imported record as downloaded when local history already has
 
   assert.equal(result.items[0].status, 'done');
 });
+
+test('preserves verified research-memo tags when later imports omit them', () => {
+  const result = mergeImportedAudioItems([{
+    fileId: 'same', name: '音频.mp3', topicTags: ['调研纪要'], status: 'done'
+  }], [{ fileId: 'same', name: '音频.mp3', topicTags: ['其他专题'] }]);
+  assert.deepEqual(result.items[0].topicTags, ['调研纪要', '其他专题']);
+  assert.equal(result.items[0].status, 'done');
+});

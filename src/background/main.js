@@ -12,14 +12,16 @@ import {
   mergeRemoteHistoryRecords
 } from '../utils/remote-history.mjs';
 import { requestRemoteHistory } from '../utils/remote-history-request.mjs';
+import { pushAnalysisExport } from '../utils/analysis-push.mjs';
 import { createBatchProgress, updateBatchProgress } from '../utils/batch-progress.mjs';
 import { downloadNamesMatch, findExactDownloadMatches } from '../utils/download-match.mjs';
-import { mergeImportedAudioItems, parseAudioSearchResponse } from '../utils/audio-response-import.mjs';
+import { isKnownResearchMemoAudio, mergeImportedAudioItems, parseAudioSearchResponse } from '../utils/audio-response-import.mjs';
 import { mergeImportedFileItems, parseFileSearchResponse } from '../utils/file-response-import.mjs';
-import { groupCaptureId, isAudioImportRequest, isFileTopicRequest } from '../utils/audio-network-capture.mjs';
-import { LEGACY_GROUP_ID, pageGroupId, inGroup, sameGroup, historyKey, wasDownloaded } from '../utils/group-scope.mjs';
+import { groupCaptureId, isAudioImportRequest, isAudioTopicRequest, isFileTopicRequest } from '../utils/audio-network-capture.mjs';
+import { LEGACY_GROUP_ID, pageGroupId, inGroup, sameGroup, scopedHistoryKey, wasDownloaded } from '../utils/group-scope.mjs';
 import { selectBatchTasks } from '../utils/download-selection.mjs';
 import { registerApiRecorder } from '../utils/api-recorder.mjs';
+import { FOREIGN_RESEARCH_TAG, RESEARCH_MEMO_TAG, isForeignResearchPdf, isResearchMemoItem, matchesAudioScope, matchesPdfScope } from '../utils/topic-tags.mjs';
 
 let isBatchRunning = false;
 let stopBatchRequested = false;
@@ -42,14 +44,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const key = kind === 'audio' ? 'pendingAudio' : 'pendingFiles';
       const history = kind === 'audio' ? 'downloadedAudioHistory' : 'downloadedHistory';
       const data = await chrome.storage.local.get([key, history]);
-      const incoming = items.map(item => {
-        const old = (data[key] || []).find(existing => inGroup(existing, groupId) && existing.name === item.name);
-        return { ...item, groupId, downloadCount: old?.downloadCount || 0 };
+      const matchesScope = kind === 'audio' ? isResearchMemoItem : isForeignResearchPdf;
+      const incoming = items.flatMap(item => {
+        const old = (data[key] || []).find(existing => inGroup(existing, groupId)
+          && existing.name === item.name && matchesScope(existing));
+        if (!old) return [];
+        return [{ ...item, ...(old?.fileId ? { fileId: old.fileId } : {}), groupId, downloadCount: old?.downloadCount || 0 }];
       });
       const merge = kind === 'audio' ? mergeImportedAudioItems : mergeImportedFileItems;
       const result = merge(data[key] || [], incoming, data[history] || []);
       await chrome.storage.local.set({ [key]: result.items });
-      return { count: result.items.filter(item => inGroup(item, groupId)).length, found: items.length };
+      return {
+        count: result.items.filter(item => inGroup(item, groupId) && matchesScope(item)).length,
+        found: incoming.length
+      };
     }).then(sendResponse).catch(error => sendResponse({ error: error.message }));
     return true;
   }
@@ -82,9 +90,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse?.({ success: false, error: 'BATCH_RUNNING' });
       return true;
     }
-    const { limit, minCount, filterNames, uploadStartMs, uploadEndMs, sort } = message.payload || {};
+    const { limit, minCount, filterNames, uploadStartMs, uploadEndMs, sort, pdfScope } = message.payload || {};
     stopBatchRequested = false;
-    startBatchDownload(limit, minCount, filterNames, uploadStartMs, uploadEndMs, { sort })
+    startBatchDownload(limit, minCount, filterNames, uploadStartMs, uploadEndMs, { sort, pdfScope })
       .then(() => sendResponse?.({ success: true }))
       .catch(err => {
         addLog('ERROR', `启动批量任务失败: ${err.message}`);
@@ -98,10 +106,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse?.({ success: false, error: 'BATCH_RUNNING' });
       return true;
     }
-    const { filterNames, minCount, uploadStartMs, uploadEndMs, sort } = message.payload || {};
+    const { filterNames, minCount, uploadStartMs, uploadEndMs, sort, pdfScope } = message.payload || {};
     stopBatchRequested = false;
     startBatchDownload(0, minCount, filterNames, uploadStartMs, uploadEndMs, {
       sort,
+      pdfScope,
       statuses: ['failed'],
       label: '重新下载失败文件'
     })
@@ -120,9 +129,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch(err => sendResponse?.({ success: false, error: err.message }));
     return true;
   }
-  if (message.type === 'START_SINGLE_DOWNLOAD') { processSingleDownload(message.payload.fileName); }
+  if (message.type === 'START_SINGLE_DOWNLOAD') { processSingleDownload(message.payload.fileName, message.payload.pdfScope); }
   if (message.type === 'START_SINGLE_AUDIO_DOWNLOAD') {
-    processSingleAudioDownload(message.payload.fileName)
+    processSingleAudioDownload(message.payload.fileName, message.payload.audioScope)
       .then(() => sendResponse?.({ success: true }))
       .catch(err => sendResponse?.({ success: false, error: err.message }));
     return true;
@@ -140,7 +149,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message.type === 'RECONCILE_AUDIO_DOWNLOAD_HISTORY') {
-    reconcileAudioDownloadHistory()
+    reconcileAudioDownloadHistory({ audioScope: message.payload?.audioScope })
       .then(result => sendResponse?.({ success: true, ...result }))
       .catch(err => {
         addLog('WARN', `音频下载历史校验失败: ${err.message}`);
@@ -149,11 +158,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
   if (message.type === 'SYNC_REMOTE_HISTORY') {
-    syncRemoteHistory(message.payload?.kind)
+    syncRemoteHistory(message.payload?.kind, message.payload?.scope)
       .then(result => sendResponse?.(result))
       .catch(async (err) => {
         await addLog('ERROR', `远端下载历史同步失败: ${err.message}`);
         sendResponse?.({ success: false, error: err.message });
+      });
+    return true;
+  }
+  if (message.type === 'PUSH_ANALYSIS_EXPORT') {
+    pushAnalysisToServer(message.payload)
+      .then(result => sendResponse?.(result))
+      .catch(async (err) => {
+        await addLog('ERROR', `分析数据推送失败: ${err.message}`);
+        sendResponse?.({ success: false, error: err.message, message: `推送失败：${err.message}` });
       });
     return true;
   }
@@ -170,7 +188,8 @@ async function automaticallyImportGroupResponse(payload = {}) {
     .map(item => ({ ...item, groupId }));
   const data = await chrome.storage.local.get(['pendingFiles', 'pendingAudio', 'downloadedHistory', 'downloadedAudioHistory']);
   const files = mergeImportedFileItems(data.pendingFiles || [], scoped(pdf.items), data.downloadedHistory || []);
-  const audios = mergeImportedAudioItems(data.pendingAudio || [], scoped(audio.items), data.downloadedAudioHistory || []);
+  const memoAudio = scoped(audio.items).filter(item => isKnownResearchMemoAudio(item, data.pendingAudio || []));
+  const audios = mergeImportedAudioItems(data.pendingAudio || [], memoAudio, data.downloadedAudioHistory || []);
   await chrome.storage.local.set({ pendingFiles: files.items, pendingAudio: audios.items });
   return { success: true, groupId, pdfCount: files.addedCount, audioCount: audios.addedCount };
 }
@@ -187,18 +206,29 @@ async function automaticallyImportAudioResponse(payload = {}) {
     return { success: false, error: 'AUDIO_CAPTURE_SOURCE_INVALID' };
   }
 
-  const parsed = parseAudioSearchResponse(rawResponse);
-  if (parsed.sourceCount > 0 && parsed.items.length === 0) {
+  const parsed = parseAudioSearchResponse(rawResponse, {
+    sourceTag: isAudioTopicRequest(sourceUrl) ? RESEARCH_MEMO_TAG : undefined
+  });
+  const parsedFiles = parseFileSearchResponse(rawResponse, {
+    sourceTag: isAudioTopicRequest(sourceUrl) ? RESEARCH_MEMO_TAG : undefined
+  });
+  if (parsed.sourceCount > 0 && parsed.items.length === 0 && parsedFiles.items.length === 0) {
     return { success: false, error: 'AUDIO_IMPORT_NO_AUDIO_FILES' };
   }
-
-  const data = await chrome.storage.local.get(['pendingAudio', 'downloadedAudioHistory']);
+  const data = await chrome.storage.local.get([
+    'pendingAudio', 'downloadedAudioHistory', 'pendingFiles', 'downloadedHistory'
+  ]);
   const merged = mergeImportedAudioItems(
     data.pendingAudio || [],
-    parsed.items,
+    parsed.items.filter(item => isKnownResearchMemoAudio(item, data.pendingAudio || [])),
     data.downloadedAudioHistory || []
   );
-  await chrome.storage.local.set({ pendingAudio: merged.items });
+  const mergedFiles = mergeImportedFileItems(
+    data.pendingFiles || [],
+    parsedFiles.items.filter(isResearchMemoItem),
+    data.downloadedHistory || []
+  );
+  await chrome.storage.local.set({ pendingAudio: merged.items, pendingFiles: mergedFiles.items });
   if (merged.addedCount > 0 || merged.updatedCount > 0) {
     await addLog('INFO', `音频接口自动导入：新增 ${merged.addedCount} 条，更新 ${merged.updatedCount} 条。`);
   }
@@ -206,6 +236,8 @@ async function automaticallyImportAudioResponse(payload = {}) {
     success: true,
     addedCount: merged.addedCount,
     updatedCount: merged.updatedCount,
+    pdfAddedCount: mergedFiles.addedCount,
+    pdfUpdatedCount: mergedFiles.updatedCount,
     sourceCount: parsed.sourceCount,
     skippedCount: parsed.skippedCount,
     nextIndex: parsed.nextIndex
@@ -219,7 +251,7 @@ async function automaticallyImportFileResponse(payload = {}) {
     return { success: false, error: 'FILE_CAPTURE_SOURCE_INVALID' };
   }
 
-  const parsed = parseFileSearchResponse(rawResponse);
+  const parsed = parseFileSearchResponse(rawResponse, { sourceTag: FOREIGN_RESEARCH_TAG });
   if (parsed.sourceFileCount > 0 && parsed.items.length === 0) {
     return { success: false, error: 'FILE_IMPORT_NO_PDF_FILES' };
   }
@@ -271,13 +303,13 @@ async function getRemoteHistoryConfig(rawConfig = {}) {
   };
 }
 
-function getRemoteHistoryStorageKeys(kind) {
+function getRemoteHistoryStorageKeys(kind, scope) {
   return kind === 'pdf'
     ? {
         itemsKey: 'pendingFiles',
         downloadHistoryKey: 'downloadedHistory',
-        remoteHistoryKey: 'remotePdfDownloadHistory',
-        syncInfoKey: 'lastRemotePdfHistorySync'
+        remoteHistoryKey: scope === 'research-memo' ? 'remotePdfDownloadHistory:research-memo' : 'remotePdfDownloadHistory',
+        syncInfoKey: scope === 'research-memo' ? 'lastRemotePdfHistorySync:research-memo' : 'lastRemotePdfHistorySync'
       }
     : {
         itemsKey: 'pendingAudio',
@@ -305,16 +337,16 @@ function getRemoteHistoryErrorMessage(error) {
   return messages[error] || error;
 }
 
-async function syncRemoteHistory(kind) {
+async function syncRemoteHistory(kind, scope) {
   if (!['pdf', 'mp3'].includes(kind)) return { success: false, error: 'REMOTE_HISTORY_KIND_INVALID' };
 
   const configData = await chrome.storage.local.get('remoteHistoryConfig');
   const config = await getRemoteHistoryConfig(configData.remoteHistoryConfig);
-  const tabId = kind === 'pdf' ? config.pdfTabId : config.mp3TabId;
+  const tabId = kind === 'pdf' && scope !== 'research-memo' ? config.pdfTabId : config.mp3TabId;
   const configError = getRemoteHistoryConfigError(config, tabId);
   if (configError) return { success: false, error: configError, message: getRemoteHistoryErrorMessage(configError) };
 
-  const result = await requestRemoteHistory(config, kind);
+  const result = await requestRemoteHistory({ ...config, pdfTabId: tabId }, kind);
   if (!result.success) {
     await addLog('ERROR', result.message);
     return result;
@@ -331,7 +363,7 @@ async function syncRemoteHistory(kind) {
     return { success: false, error: 'REMOTE_HISTORY_INVALID_RESPONSE', message: getRemoteHistoryErrorMessage('REMOTE_HISTORY_INVALID_RESPONSE') };
   }
 
-  const keys = getRemoteHistoryStorageKeys(kind);
+  const keys = getRemoteHistoryStorageKeys(kind, scope);
   if (config.groupId !== LEGACY_GROUP_ID) {
     keys.remoteHistoryKey += `:${config.groupId}`;
     keys.syncInfoKey += `:${config.groupId}`;
@@ -344,15 +376,18 @@ async function syncRemoteHistory(kind) {
   const incomingFiles = getTrustedRemoteFiles(responseBody.data.files);
   const mergedRemoteFiles = mergeRemoteHistoryRecords(storage[keys.remoteHistoryKey] || [], incomingFiles);
   const allItems = storage[keys.itemsKey] || [];
-  const applied = applyRemoteHistory(allItems.filter(item => inGroup(item, config.groupId)), mergedRemoteFiles);
+  const inScope = item => inGroup(item, config.groupId)
+    && (kind === 'pdf' ? matchesPdfScope(item, scope) : matchesAudioScope(item, scope));
+  const applied = applyRemoteHistory(allItems.filter(inScope), mergedRemoteFiles);
   const downloadedNames = [...new Set([
     ...(storage[keys.downloadHistoryKey] || []),
-    ...getRemoteHistoryNames(mergedRemoteFiles).map(name => historyKey({ name, groupId: config.groupId })),
-    ...applied.items.filter(item => item.status === 'done').map(historyKey)
+    ...getRemoteHistoryNames(mergedRemoteFiles).map(name => scopedHistoryKey({ name, groupId: config.groupId }, scope)),
+    ...applied.items.filter(item => item.status === 'done').map(item => scopedHistoryKey(item, scope))
   ])];
 
+  let index = 0;
   await chrome.storage.local.set({
-    [keys.itemsKey]: [...allItems.filter(item => !inGroup(item, config.groupId)), ...applied.items],
+    [keys.itemsKey]: allItems.map(item => inScope(item) ? applied.items[index++] : item),
     [keys.downloadHistoryKey]: downloadedNames,
     [keys.remoteHistoryKey]: mergedRemoteFiles,
     [keys.syncInfoKey]: {
@@ -377,6 +412,31 @@ async function syncRemoteHistory(kind) {
     matchedCount: applied.matchedCount,
     summary: responseBody.data.summary || null
   };
+}
+
+async function pushAnalysisToServer(payload = {}) {
+  const exportPayload = payload?.exportPayload;
+  if (!exportPayload || !Array.isArray(exportPayload.items) || exportPayload.items.length === 0) {
+    return { success: false, error: 'ANALYSIS_PUSH_EMPTY', message: '列表为空，无可推送数据。' };
+  }
+  const configData = await chrome.storage.local.get('remoteHistoryConfig');
+  const config = await getRemoteHistoryConfig(configData.remoteHistoryConfig);
+  if (!isValidRemoteHistoryEndpoint(config.endpoint)) {
+    return {
+      success: false,
+      error: 'REMOTE_HISTORY_ENDPOINT_INVALID',
+      message: getRemoteHistoryErrorMessage('REMOTE_HISTORY_ENDPOINT_INVALID')
+    };
+  }
+  const result = await pushAnalysisExport(config, exportPayload, {
+    filename: payload?.filename || ''
+  });
+  if (!result.success) {
+    await addLog('ERROR', result.message);
+    return result;
+  }
+  await addLog('INFO', `分析数据已推送：${result.kind} 共 ${result.itemCount} 条（批次 ${result.runId || '-'}）。`);
+  return result;
 }
 
 async function saveBatchProgress(progress) {
@@ -425,7 +485,7 @@ async function startBatchDownload(limit, minCount, filterNames, uploadStartMs = 
   const pendingFiles = resetStaleProcessing(data.pendingFiles || []);
   const downloadedHistory = data.downloadedHistory || [];
   const groupId = await activeGroup(tab);
-  const tasks = selectBatchTasks(pendingFiles.filter(item => inGroup(item, groupId)), {
+  const tasks = selectBatchTasks(pendingFiles.filter(item => inGroup(item, groupId) && matchesPdfScope(item, options.pdfScope)), {
     statuses: options.statuses, downloadedNames: downloadedHistory, filterNames,
     minCount, uploadStartMs, uploadEndMs, limit, sort: options.sort
   });
@@ -452,6 +512,7 @@ async function startBatchDownload(limit, minCount, filterNames, uploadStartMs = 
       total: tasks.length,
       taskNames: tasks.map(t => t.name),
       label: options.label || '文件批量下载',
+      pdfScope: options.pdfScope,
       tabId: tab.id,
       groupId,
       successCount: 0,
@@ -493,7 +554,8 @@ async function runNextBatchDownload() {
   }
 
   const fileName = state.taskNames[state.index];
-  const task = pendingFiles.find(f => f.name === fileName && inGroup(f, state.groupId || LEGACY_GROUP_ID));
+  const task = pendingFiles.find(f => f.name === fileName && inGroup(f, state.groupId || LEGACY_GROUP_ID)
+    && matchesPdfScope(f, state.pdfScope));
   if (!task) {
     addLog('WARN', `[${state.index + 1}/${state.total}] 任务已不在列表中，跳过: ${fileName}`);
     const skippedState = {
@@ -524,7 +586,7 @@ async function runNextBatchDownload() {
 
   let succeeded = false;
   try {
-    succeeded = await executeDownloadTask(task, state.index + 1, state.total, state.tabId);
+    succeeded = await executeDownloadTask({ ...task, pdfScope: state.pdfScope }, state.index + 1, state.total, state.tabId);
   } catch (e) {
     addLog('ERROR', `任务执行器发生未捕获异常: ${e.message}`);
   }
@@ -640,7 +702,8 @@ function notifyBatchComplete(tabId, message) {
 
 async function notifyFileBatchResult(state) {
   const data = await chrome.storage.local.get('pendingFiles');
-  const tasks = (data.pendingFiles || []).filter(file => inGroup(file, state.groupId || LEGACY_GROUP_ID) && state.taskNames.includes(file.name));
+  const tasks = (data.pendingFiles || []).filter(file => inGroup(file, state.groupId || LEGACY_GROUP_ID)
+    && matchesPdfScope(file, state.pdfScope) && state.taskNames.includes(file.name));
   const success = tasks.filter(file => file.status === 'done').length;
   const failed = tasks.filter(file => file.status === 'failed').length;
   await notifyBatchComplete(
@@ -651,11 +714,15 @@ async function notifyFileBatchResult(state) {
 
 async function updateFileStatus(fileName, status, extra = {}, task = {}) {
   const data = await chrome.storage.local.get(['pendingFiles', 'downloadedHistory']);
-  const updated = (data.pendingFiles || []).map(f => f.name === fileName && sameGroup(f, task) ? { ...f, ...extra, status } : f);
+  const updated = (data.pendingFiles || []).map(f => (
+    f.name === fileName && sameGroup(f, task)
+      && (task.fileId ? String(f.fileId || '') === String(task.fileId) : matchesPdfScope(f, task.pdfScope))
+      ? { ...f, ...extra, status } : f
+  ));
   const updates = { pendingFiles: updated };
   if (status === 'done') {
     const history = data.downloadedHistory || [];
-    const key = historyKey({ ...task, name: fileName });
+    const key = scopedHistoryKey({ ...task, name: fileName }, task.pdfScope);
     if (!history.includes(key)) { history.push(key); updates.downloadedHistory = history; }
   }
   await chrome.storage.local.set(updates);
@@ -754,13 +821,14 @@ function searchChromeDownloads(query) {
   });
 }
 
-async function reconcileAudioDownloadHistory({ writeLog = true, groupId = null } = {}) {
+async function reconcileAudioDownloadHistory({ writeLog = true, groupId = null, audioScope } = {}) {
   groupId ||= await activeGroup();
   const data = await chrome.storage.local.get(['pendingAudio', 'downloadedAudioHistory']);
   const downloadedHistory = data.downloadedAudioHistory || [];
   const candidates = (data.pendingAudio || []).filter(audio => (
     (audio.status === 'pending' || audio.status === 'failed')
     && inGroup(audio, groupId)
+    && matchesAudioScope(audio, audioScope)
     && !wasDownloaded(downloadedHistory, audio)
   ));
   if (candidates.length === 0) return { matchedCount: 0 };
@@ -780,7 +848,7 @@ async function reconcileAudioDownloadHistory({ writeLog = true, groupId = null }
   if (matches.size === 0) return { matchedCount: 0 };
 
   const pendingAudio = (data.pendingAudio || []).map((audio) => {
-    if (!inGroup(audio, groupId)) return audio;
+    if (!inGroup(audio, groupId) || !matchesAudioScope(audio, audioScope)) return audio;
     const download = matches.get(audio.name);
     if (!download) return audio;
     const downloadedAt = Date.parse(download.startTime || '');
@@ -794,7 +862,7 @@ async function reconcileAudioDownloadHistory({ writeLog = true, groupId = null }
       downloadFilename: download.filename || ''
     };
   });
-  const history = [...new Set([...downloadedHistory, ...[...matches.keys()].map(name => historyKey({ name, groupId }))])];
+  const history = [...new Set([...downloadedHistory, ...[...matches.keys()].map(name => scopedHistoryKey({ name, groupId }, audioScope))])];
   await chrome.storage.local.set({ pendingAudio, downloadedAudioHistory: history });
   if (writeLog) {
     await addLog('INFO', `音频下载历史校验完成：匹配 ${matches.size} 条，已标记为已下载。`);
@@ -802,18 +870,18 @@ async function reconcileAudioDownloadHistory({ writeLog = true, groupId = null }
   return { matchedCount: matches.size };
 }
 
-async function startBatchAudioDownload({ limit = 5, minCount = 0, uploadStartMs = null, uploadEndMs = null, filterNames, retryFailed = false, sort = 'time_desc' } = {}) {
+async function startBatchAudioDownload({ limit = 5, minCount = 0, uploadStartMs = null, uploadEndMs = null, filterNames, retryFailed = false, sort = 'time_desc', audioScope } = {}) {
   isBatchRunning = true;
   const [targetTab] = await chrome.tabs.query({ active: true, currentWindow: true });
   const groupId = await activeGroup(targetTab);
   try {
-    await reconcileAudioDownloadHistory({ writeLog: false, groupId });
+    await reconcileAudioDownloadHistory({ writeLog: false, groupId, audioScope });
   } catch (err) {
     await addLog('WARN', `批量下载前音频历史校验失败: ${err.message}`);
   }
   const data = await chrome.storage.local.get(['pendingAudio', 'downloadedAudioHistory']);
   const downloadedAudioHistory = data.downloadedAudioHistory || [];
-  const tasks = selectBatchTasks((data.pendingAudio || []).filter(item => inGroup(item, groupId)), {
+  const tasks = selectBatchTasks((data.pendingAudio || []).filter(item => inGroup(item, groupId) && matchesAudioScope(item, audioScope)), {
     statuses: retryFailed ? ['failed'] : ['pending'], downloadedNames: downloadedAudioHistory,
     filterNames, minCount, uploadStartMs, uploadEndMs, sort, limit
   });
@@ -844,7 +912,7 @@ async function startBatchAudioDownload({ limit = 5, minCount = 0, uploadStartMs 
     });
     await saveBatchProgress(progress);
 
-    if (await executeAudioDownloadTask(tasks[i], i + 1, tasks.length, targetTab?.id ?? null)) successCount++;
+    if (await executeAudioDownloadTask({ ...tasks[i], audioScope }, i + 1, tasks.length, targetTab?.id ?? null)) successCount++;
     else failedCount++;
     processedCount = i + 1;
     progress = updateBatchProgress(progress, {
@@ -924,11 +992,15 @@ async function executeAudioDownloadTask(task, current, total, targetTabId) {
 
 async function updateAudioStatus(name, status, extra = {}, task = {}) {
   const data = await chrome.storage.local.get(['pendingAudio', 'downloadedAudioHistory']);
-  const updated = (data.pendingAudio || []).map(a => a.name === name && sameGroup(a, task) ? { ...a, ...extra, status } : a);
+  const updated = (data.pendingAudio || []).map(a => (
+    a.name === name && sameGroup(a, task)
+      && (task.fileId ? String(a.fileId || '') === String(task.fileId) : matchesAudioScope(a, task.audioScope))
+      ? { ...a, ...extra, status } : a
+  ));
   const updates = { pendingAudio: updated };
   if (status === 'done') {
     const history = data.downloadedAudioHistory || [];
-    const key = historyKey({ ...task, name });
+    const key = scopedHistoryKey({ ...task, name }, task.audioScope);
     if (!history.includes(key)) history.push(key);
     updates.downloadedAudioHistory = history;
   }
@@ -946,20 +1018,20 @@ async function addLog(level, message) {
   if (logs.length > 1000) logs.shift();
   await chrome.storage.local.set({ logs });
 }
-async function processSingleDownload(fileName) {
+async function processSingleDownload(fileName, pdfScope) {
   const groupId = await activeGroup();
   const data = await chrome.storage.local.get(['pendingFiles']);
-  const task = (data.pendingFiles || []).find(f => f.name === fileName && inGroup(f, groupId));
-  if (task) await executeDownloadTask(task, 1, 1);
+  const task = (data.pendingFiles || []).find(f => f.name === fileName && inGroup(f, groupId) && matchesPdfScope(f, pdfScope));
+  if (task) await executeDownloadTask({ ...task, pdfScope }, 1, 1);
 }
 
-async function processSingleAudioDownload(fileName) {
+async function processSingleAudioDownload(fileName, audioScope) {
   const groupId = await activeGroup();
   const data = await chrome.storage.local.get(['pendingAudio']);
-  const task = (data.pendingAudio || []).find(a => a.name === fileName && inGroup(a, groupId));
+  const task = (data.pendingAudio || []).find(a => a.name === fileName && inGroup(a, groupId) && matchesAudioScope(a, audioScope));
   if (!task) {
     await addLog('ERROR', `音频单个下载失败: ${fileName} - NOT_FOUND_IN_AUDIO_LIST`);
     return;
   }
-  await executeAudioDownloadTask(task, 1, 1);
+  await executeAudioDownloadTask({ ...task, audioScope }, 1, 1);
 }

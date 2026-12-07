@@ -91,6 +91,12 @@ select { padding: 3px; font-size: 11px; border: 1px solid #ddd; border-radius: 3
 .audio-time-rules input { flex: 1; min-width: 0; padding: 3px; font-size: 11px; border: 1px solid #ddd; border-radius: 3px; box-sizing: border-box; }
 .audio-control-bar { grid-template-columns: repeat(7, 1fr); }
 .audio-pdf-control-bar { grid-template-columns: repeat(6, 1fr); }
+.push-status { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 6px; padding: 6px 8px; border-radius: 5px; background: #eef6ff; color: #1967d2; font-size: 11px; }
+.push-status[hidden] { display: none; }
+.push-status.is-error { background: #fce8e6; color: #c5221f; }
+.push-status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.push-status-link { color: #0b57d0; font-weight: bold; text-decoration: none; white-space: nowrap; }
+.push-status-link:hover { text-decoration: underline; }
 .audio-btn { width: 100%; min-width: 0; padding: 6px 4px; font-size: 10px; white-space: nowrap; }
 .teal-btn { background: #009688; }
 .purple-btn { background: #673ab7; }

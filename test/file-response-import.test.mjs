@@ -70,6 +70,35 @@ test('flattens copied topic results into PDF list items with exact topic IDs', (
   }]);
 });
 
+test('extracts hashtag names from topic annotations for category-specific PDF lists', () => {
+  const parsed = parseFileSearchResponse({
+    succeeded: true,
+    resp_data: {
+      topics: [{
+        topic_uid: 'topic-1',
+        annotation: '<e type="hashtag" hid="88844545452542" title="%23调研纪要%23" />',
+        talk: { files: [{ file_id: 'memo-pdf', name: '研究纪要.pdf' }] }
+      }]
+    }
+  });
+
+  assert.deepEqual(parsed.items[0].topicTags, ['调研纪要']);
+});
+
+test('can tag PDF items imported from a known hashtag topic response', () => {
+  const parsed = parseFileSearchResponse({
+    succeeded: true,
+    resp_data: {
+      topics: [{
+        topic_uid: 'topic-2',
+        talk: { files: [{ file_id: 'tagged-pdf', name: '会议材料.pdf' }] }
+      }]
+    }
+  }, { sourceTag: '调研纪要' });
+
+  assert.deepEqual(parsed.items[0].topicTags, ['调研纪要']);
+});
+
 test('rejects a response that does not contain successful topic results', () => {
   assert.throws(
     () => parseFileSearchResponse('{"succeeded":false,"resp_data":{"topics":[]}}'),
@@ -154,5 +183,22 @@ test('marks a new imported PDF as downloaded when its name is in local history',
     source: 'api-import'
   }], ['已下载历史.pdf']);
 
+  assert.equal(result.items[0].status, 'done');
+});
+
+test('preserves topic tags across imports while retaining the shared PDF status', () => {
+  const result = mergeImportedFileItems([{
+    fileId: 'same-pdf',
+    name: '会议材料.pdf',
+    topicTags: ['调研纪要'],
+    status: 'done'
+  }], [{
+    fileId: 'same-pdf',
+    name: '会议材料.pdf',
+    topicTags: [],
+    status: 'pending'
+  }]);
+
+  assert.deepEqual(result.items[0].topicTags, ['调研纪要']);
   assert.equal(result.items[0].status, 'done');
 });

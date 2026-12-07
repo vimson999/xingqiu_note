@@ -256,12 +256,14 @@ function namesMatch(a = '', b = '') {
     || left.substring(0, 24) === right.substring(0, 24);
 }
 
-async function writeDownloadCount(storageKey, itemName, downloadCount) {
+async function writeDownloadCount(storageKey, itemName, downloadCount, scope = '') {
   const data = await chrome.storage.local.get(storageKey);
   const items = data[storageKey] || [];
   const writeResults = [];
   const updatedItems = items.map(item => {
-    if (String(item.groupId || '28888112822211') !== currentContentGroup() || !namesMatch(item.name, itemName)) return item;
+    if (String(item.groupId || '28888112822211') !== currentContentGroup() || !namesMatch(item.name, itemName)
+      || (scope === 'foreign-research' && !item.topicTags?.includes('外资研报'))
+      || (scope === 'research-memo' && !item.topicTags?.includes('调研纪要'))) return item;
     writeResults.push({
       name: item.name,
       before: item.downloadCount || 0,
@@ -561,7 +563,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       try {
         isDeepScanStopped = false;
         internalLog("开始深度扫描文件下载量...");
-        const items = getFileListItems();
+        const filterNames = new Set(Array.isArray(message.payload?.filterNames) ? message.payload.filterNames : []);
+        const items = getFileListItems().filter(item => filterNames.has(item.querySelector('.file-name')?.innerText.trim()));
         await appendOperationLog(`文件下载量获取开始，发现 ${items.length} 个页面条目`);
         let count = 0;
         let failed = 0;
@@ -590,7 +593,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           }
           
           if (downloadCount !== null) {
-            const writeResults = await writeDownloadCount('pendingFiles', fileName, downloadCount);
+            const writeResults = await writeDownloadCount('pendingFiles', fileName, downloadCount, 'foreign-research');
             if (writeResults.length > 0) {
               count++;
               await appendOperationLog(`文件下载量写回成功: ${fileName}`, {
@@ -627,7 +630,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       try {
         isDeepScanStopped = false;
         internalLog("开始深度扫描音频下载量...");
-        const items = getAudioListItems();
+        const filterNames = new Set(Array.isArray(message.payload?.filterNames) ? message.payload.filterNames : []);
+        const items = getAudioListItems().filter(item => filterNames.has(getAudioNameFromItem(item)));
         await appendOperationLog(`音频下载量获取开始，发现 ${items.length} 个页面条目`);
         let count = 0;
         let failed = 0;
@@ -656,7 +660,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           }
           
           if (downloadCount !== null) {
-            const writeResults = await writeDownloadCount('pendingAudio', audioName, downloadCount);
+            const writeResults = await writeDownloadCount('pendingAudio', audioName, downloadCount, 'research-memo');
             if (writeResults.length > 0) {
               count++;
               await appendOperationLog(`音频下载量写回成功: ${audioName}`, {

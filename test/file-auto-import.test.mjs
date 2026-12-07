@@ -45,6 +45,7 @@ test('automatically merges a captured PDF response without replacing local downl
       name: '旧标题.pdf',
       uploadTime: '2026-08-29 09:00',
       downloadCount: 1,
+      topicTags: ['调研纪要'],
       status: 'done',
       downloadId: 88
     }],
@@ -120,12 +121,14 @@ test('automatically merges a captured PDF response without replacing local downl
       topicUid: '55521151481511814',
       groupId: '28888112822211',
       groupName: '前沿信息收录',
+      topicTags: ['调研纪要', '外资研报'],
       source: 'api-import',
       status: 'done',
       downloadId: 88
     });
     assert.equal(storage.pendingFiles[1].name, '新发现.pdf');
     assert.equal(storage.pendingFiles[1].status, 'pending');
+    assert.deepEqual(storage.pendingFiles[1].topicTags, ['外资研报']);
   } finally {
     globalThis.chrome = originalChrome;
   }

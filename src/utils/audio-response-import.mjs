@@ -1,6 +1,7 @@
 import { normalizeDownloadFilename } from './download-match.mjs';
 import { topicAttachments } from './topic-attachments.mjs';
 import { sameGroup, wasDownloaded } from './group-scope.mjs';
+import { getTopicTags, isResearchMemoItem, mergeTopicTags } from './topic-tags.mjs';
 
 const AUDIO_EXTENSION_PATTERN = /\.(?:mp3|m4a|wav)$/i;
 
@@ -21,11 +22,12 @@ function formatImportedUploadTime(value) {
   return text || '未知';
 }
 
-function normalizeAudioItem(rawItem) {
+function normalizeAudioItem(rawItem, sourceTag) {
   const file = rawItem?.file;
   const name = String(file?.name || '').trim();
   if (!name || !AUDIO_EXTENSION_PATTERN.test(name)) return null;
 
+  const topicTags = mergeTopicTags(getTopicTags(rawItem), sourceTag ? [sourceTag] : []);
   return {
     fileId: toOptionalString(file.file_id),
     name,
@@ -39,6 +41,7 @@ function normalizeAudioItem(rawItem) {
     topicUid: toOptionalString(rawItem.topic_uid),
     groupId: toOptionalString(rawItem.group?.group_id),
     groupName: toOptionalString(rawItem.group?.name),
+    ...(topicTags.length ? { topicTags } : {}),
     source: 'api-import'
   };
 }
@@ -60,7 +63,7 @@ function getItemIndexForImport(items, importedItem) {
   });
 }
 
-export function parseAudioSearchResponse(rawResponse) {
+export function parseAudioSearchResponse(rawResponse, { sourceTag } = {}) {
   let response;
   try {
     response = typeof rawResponse === 'string' ? JSON.parse(rawResponse) : rawResponse;
@@ -80,11 +83,13 @@ export function parseAudioSearchResponse(rawResponse) {
   const sourceFiles = topicAttachments(response.resp_data);
   const unique = new Map();
   for (const { topic, file, audioSource } of sourceFiles) {
-    const item = normalizeAudioItem({ ...topic, file });
+    const item = normalizeAudioItem({ ...topic, file }, sourceTag);
     if (!item) continue;
     if (audioSource === 'content_voice') item.audioSource = audioSource;
     const key = `${item.groupId}:${item.fileId || item.name}`;
-    unique.set(key, { ...unique.get(key), ...item });
+    const previous = unique.get(key);
+    const topicTags = mergeTopicTags(previous?.topicTags, item.topicTags);
+    unique.set(key, { ...previous, ...item, ...(topicTags.length ? { topicTags } : {}) });
   }
   const items = [...unique.values()];
   return {
@@ -95,6 +100,12 @@ export function parseAudioSearchResponse(rawResponse) {
     sourceCount: sourceFiles.length,
     skippedCount: sourceFiles.length - items.length
   };
+}
+
+export function isKnownResearchMemoAudio(item, existingItems = []) {
+  if (isResearchMemoItem(item)) return true;
+  const index = getItemIndexForImport(existingItems, item);
+  return index !== -1 && isResearchMemoItem(existingItems[index]);
 }
 
 export function mergeImportedAudioItems(existingItems = [], importedItems = [], downloadedAudioHistory = []) {
@@ -118,9 +129,11 @@ export function mergeImportedAudioItems(existingItems = [], importedItems = [], 
     }
 
     const existingItem = items[existingIndex];
+    const topicTags = mergeTopicTags(existingItem.topicTags, importedItem.topicTags);
     items[existingIndex] = {
       ...existingItem,
       ...importedItem,
+      ...(topicTags.length ? { topicTags } : {}),
       status: existingItem.status || 'pending'
     };
     updatedCount++;

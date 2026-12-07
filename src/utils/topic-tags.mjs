@@ -46,9 +46,29 @@ export function mergeTopicTags(...tagLists) {
 }
 
 export const RESEARCH_MEMO_TAG = '调研纪要';
+export const FOREIGN_RESEARCH_TAG = '外资研报';
+
+export function isForeignResearchPdf(item) {
+  return Array.isArray(item?.topicTags) && item.topicTags.includes(FOREIGN_RESEARCH_TAG);
+}
+
+export function isResearchMemoItem(item) {
+  return Array.isArray(item?.topicTags) && item.topicTags.includes(RESEARCH_MEMO_TAG);
+}
 
 export function isResearchMemoPdf(item) {
-  return Array.isArray(item?.topicTags) && item.topicTags.includes(RESEARCH_MEMO_TAG);
+  return isResearchMemoItem(item);
+}
+
+export function matchesAudioScope(item, scope) {
+  if (scope === 'research-memo') return isResearchMemoItem(item);
+  return !scope;
+}
+
+export function matchesPdfScope(item, scope) {
+  if (scope === 'foreign-research') return isForeignResearchPdf(item);
+  if (scope === 'research-memo') return isResearchMemoPdf(item);
+  return !scope;
 }
 
 export function matchesResearchPdfVariant(item, variant = 'all') {

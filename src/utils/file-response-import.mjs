@@ -1,6 +1,7 @@
 import { normalizeDownloadFilename } from './download-match.mjs';
 import { topicAttachments } from './topic-attachments.mjs';
 import { sameGroup, wasDownloaded } from './group-scope.mjs';
+import { getTopicTags, mergeTopicTags } from './topic-tags.mjs';
 
 const PDF_EXTENSION_PATTERN = /\.pdf$/i;
 
@@ -21,11 +22,12 @@ function formatImportedUploadTime(value) {
   return text || '未知';
 }
 
-function normalizeFileItem(topic, file) {
+function normalizeFileItem(topic, file, sourceTag) {
   const name = String(file?.name || '').trim();
   if (!name || !PDF_EXTENSION_PATTERN.test(name)) return null;
 
   const topicUid = toOptionalString(topic?.topic_uid);
+  const topicTags = mergeTopicTags(getTopicTags(topic), sourceTag ? [sourceTag] : []);
   return {
     fileId: toOptionalString(file.file_id),
     name,
@@ -39,6 +41,7 @@ function normalizeFileItem(topic, file) {
     topicUid,
     groupId: toOptionalString(topic?.group?.group_id),
     groupName: toOptionalString(topic?.group?.name),
+    ...(topicTags.length ? { topicTags } : {}),
     source: 'api-import'
   };
 }
@@ -60,7 +63,7 @@ function getItemIndexForImport(items, importedItem) {
   });
 }
 
-export function parseFileSearchResponse(rawResponse) {
+export function parseFileSearchResponse(rawResponse, { sourceTag } = {}) {
   let response;
   try {
     response = typeof rawResponse === 'string' ? JSON.parse(rawResponse) : rawResponse;
@@ -78,7 +81,7 @@ export function parseFileSearchResponse(rawResponse) {
   const topics = response.resp_data.topics || [];
   const sourceFiles = topicAttachments(response.resp_data);
   const items = sourceFiles
-    .map(({ topic, file }) => normalizeFileItem(topic, file))
+    .map(({ topic, file }) => normalizeFileItem(topic, file, sourceTag))
     .filter(Boolean);
 
   return {
@@ -110,9 +113,11 @@ export function mergeImportedFileItems(existingItems = [], importedItems = [], d
     }
 
     const existingItem = items[existingIndex];
+    const topicTags = mergeTopicTags(existingItem.topicTags, importedItem.topicTags);
     items[existingIndex] = {
       ...existingItem,
       ...importedItem,
+      ...(topicTags.length ? { topicTags } : {}),
       status: existingItem.status || 'pending'
     };
     updatedCount++;

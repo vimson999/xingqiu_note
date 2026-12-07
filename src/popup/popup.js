@@ -5,10 +5,10 @@ import { mergeImportedFileItems, parseFileSearchResponse } from '../utils/file-r
 import { buildListJsonExport } from '../utils/list-json-export.mjs';
 import { getMp3VideoWorkflowDisplay } from '../utils/remote-history.mjs';
 import { compareDownloadItems, filterItemsByUploadRange, isWithinUploadRange, parseUploadTimeValue } from '../utils/download-selection.mjs';
-import { isResearchMemoPdf, matchesResearchPdfVariant } from '../utils/topic-tags.mjs';
+import { FOREIGN_RESEARCH_TAG, RESEARCH_MEMO_TAG, isForeignResearchPdf, isResearchMemoItem, isResearchMemoPdf, matchesResearchPdfVariant } from '../utils/topic-tags.mjs';
 import { escapeHtml } from '../utils/html.mjs';
 import { initApiRecorderPanel } from './api-recorder-panel.mjs';
-import { LEGACY_GROUP_ID, pageGroupId, inGroup, wasDownloaded, historyInGroup } from '../utils/group-scope.mjs';
+import { LEGACY_GROUP_ID, pageGroupId, inGroup, historyKey, scopedHistoryKey, wasDownloaded, historyInGroup } from '../utils/group-scope.mjs';
 
 /**
  * Popup 控制逻辑 v0.4.4 - 知识星球助手
@@ -64,6 +64,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const btnRetryFailed = document.getElementById('btn-retry-failed');
   const btnExportList = document.getElementById('btn-export-list');
   const btnExportListJson = document.getElementById('btn-export-list-json');
+  const btnPushFileList = document.getElementById('btn-push-file-list');
   const btnClearFiles = document.getElementById('btn-clear-files');
   const btnSyncFileHistory = document.getElementById('btn-sync-file-history');
   const btnClearLogs = document.getElementById('btn-clear-logs');
@@ -85,6 +86,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const audioSort = document.getElementById('audio-sort');
   const btnExportAudio = document.getElementById('btn-export-audio');
   const btnExportAudioJson = document.getElementById('btn-export-audio-json');
+  const btnPushAudio = document.getElementById('btn-push-audio');
   const btnClearAudio = document.getElementById('btn-clear-audio');
   const btnClearAudioHistory = document.getElementById('btn-clear-audio-history');
   const btnSyncAudioHistory = document.getElementById('btn-sync-audio-history');
@@ -97,6 +99,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const btnSyncAudioPdfHistory = document.getElementById('btn-sync-audio-pdf-history');
   const btnExportAudioPdf = document.getElementById('btn-export-audio-pdf');
   const btnExportAudioPdfJson = document.getElementById('btn-export-audio-pdf-json');
+  const btnPushAudioPdf = document.getElementById('btn-push-audio-pdf');
   const audioPdfSort = document.getElementById('audio-pdf-sort');
   const audioPdfVariant = document.getElementById('audio-pdf-variant');
   const audioPdfListEl = document.getElementById('audio-pdf-list');
@@ -222,7 +225,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   async function reconcileAudioDownloadHistory() {
-    return sendRuntimeMessage({ type: 'RECONCILE_AUDIO_DOWNLOAD_HISTORY' });
+    return sendRuntimeMessage({ type: 'RECONCILE_AUDIO_DOWNLOAD_HISTORY', payload: { audioScope: 'research-memo' } });
   }
 
   // 快捷日志显示
@@ -253,7 +256,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         itemsKey: 'pendingAudio',
         historyKey: 'downloadedAudioHistory',
         label: '音频',
-        filterFn: () => true,
+        filterFn: isResearchMemoItem,
+        statusPrefix: 'audio-push'
       };
     }
     if (kind === 'audio-pdf') {
@@ -262,13 +266,15 @@ document.addEventListener('DOMContentLoaded', async () => {
         historyKey: 'downloadedHistory',
         label: '音频PDF热度',
         filterFn: isResearchMemoPdf,
+        statusPrefix: 'audio-pdf-push'
       };
     }
     return {
       itemsKey: 'pendingFiles',
       historyKey: 'downloadedHistory',
       label: 'PDF',
-      filterFn: () => true,
+      filterFn: isForeignResearchPdf,
+      statusPrefix: 'file-push'
     };
   }
 
@@ -289,6 +295,74 @@ document.addEventListener('DOMContentLoaded', async () => {
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
     downloadJsonList(payload, `zsxq_${kind}_list_${timestamp}.json`);
     await showLog(`${spec.label} 列表 JSON 已导出：${items.length} 条。`);
+  }
+
+  function renderPushStatus(kind, { text = '', viewUrl = '', isError = false } = {}) {
+    const { statusPrefix } = getListExportSpec(kind);
+    const box = document.getElementById(`${statusPrefix}-status`);
+    const textEl = document.getElementById(`${statusPrefix}-text`);
+    const linkEl = document.getElementById(`${statusPrefix}-link`);
+    if (!box || !textEl || !linkEl) return;
+    box.hidden = !text;
+    box.classList.toggle('is-error', Boolean(isError));
+    textEl.textContent = text;
+    if (viewUrl) {
+      linkEl.hidden = false;
+      linkEl.href = viewUrl;
+      linkEl.onclick = (event) => {
+        event.preventDefault();
+        chrome.tabs.create({ url: viewUrl });
+      };
+    } else {
+      linkEl.hidden = true;
+      linkEl.removeAttribute('href');
+      linkEl.onclick = null;
+    }
+  }
+
+  async function pushListToAnalysis(kind, button) {
+    const spec = getListExportSpec(kind);
+    const data = await getListData([spec.itemsKey, spec.historyKey]);
+    const items = (data[spec.itemsKey] || []).filter(spec.filterFn);
+    if (items.length === 0) {
+      alert('列表为空，无可推送数据');
+      return;
+    }
+
+    const exportPayload = buildListJsonExport({
+      kind,
+      items,
+      downloadedNames: data[spec.historyKey] || []
+    });
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const filename = `zsxq_${kind}_list_${timestamp}.json`;
+
+    const originalText = button.innerText;
+    button.disabled = true;
+    button.innerText = '推送中...';
+    renderPushStatus(kind, { text: `正在推送 ${items.length} 条记录到分析系统...` });
+
+    try {
+      await persistRemoteHistoryConfig();
+      const result = await sendRuntimeMessage({
+        type: 'PUSH_ANALYSIS_EXPORT',
+        payload: { exportPayload, filename }
+      });
+      if (!result.success) {
+        const message = result.message || `推送失败：${result.error || 'UNKNOWN_ERROR'}`;
+        renderPushStatus(kind, { text: message.split('\n')[0], isError: true });
+        alert(message);
+        return;
+      }
+      renderPushStatus(kind, {
+        text: `已推送 ${result.itemCount ?? items.length} 条到系统`,
+        viewUrl: result.viewUrl || ''
+      });
+      await showLog(`${spec.label}已推送到分析系统：${items.length} 条。`);
+    } finally {
+      button.disabled = false;
+      button.innerText = originalText;
+    }
   }
 
   function getRemoteHistoryConfigFromForm() {
@@ -331,7 +405,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     return config;
   }
 
-  async function syncRemoteHistory(kind, button) {
+  async function syncRemoteHistory(kind, button, scope) {
     const originalText = button.innerText;
     button.disabled = true;
     button.innerText = '同步中...';
@@ -343,7 +417,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         return;
       }
       await persistRemoteHistoryConfig();
-      const result = await sendRuntimeMessage({ type: 'SYNC_REMOTE_HISTORY', payload: { kind } });
+      const result = await sendRuntimeMessage({ type: 'SYNC_REMOTE_HISTORY', payload: { kind, scope } });
       if (!result.success) {
         alert(result.message || `同步失败：${result.error || 'UNKNOWN_ERROR'}`);
         return;
@@ -429,8 +503,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     alert('远端下载历史配置已保存。');
   };
 
-  btnSyncFileHistory.onclick = () => syncRemoteHistory('pdf', btnSyncFileHistory);
-  btnSyncAudioHistory.onclick = () => syncRemoteHistory('mp3', btnSyncAudioHistory);
+  btnSyncFileHistory.onclick = () => syncRemoteHistory('pdf', btnSyncFileHistory, 'foreign-research');
+  btnSyncAudioHistory.onclick = () => syncRemoteHistory('mp3', btnSyncAudioHistory, 'research-memo');
 
   btnScanAudio.onclick = async () => {
     btnScanAudio.innerText = '扫描中...';
@@ -446,7 +520,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       AUDIO_IMPORT_JSON_INVALID: '导入失败：粘贴内容不是有效 JSON。',
       AUDIO_IMPORT_RESPONSE_NOT_SUCCEEDED: '导入失败：接口响应未返回成功状态。',
       AUDIO_IMPORT_FILES_MISSING: '导入失败：未找到 resp_data.files。',
-      AUDIO_IMPORT_NO_AUDIO_FILES: '导入失败：响应中没有可导入的音频文件。'
+      AUDIO_IMPORT_NO_AUDIO_FILES: '导入失败：响应中没有可导入的音频文件。',
+      AUDIO_IMPORT_NOT_RESEARCH_MEMO: '导入失败：无法确认音频属于调研纪要。请打开调研纪要专题自动采集。'
     };
     return messages[error?.message] || `导入失败：${error?.message || 'UNKNOWN_ERROR'}`;
   }
@@ -476,8 +551,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (parsed.sourceCount > 0 && parsed.items.length === 0) {
         throw new Error('AUDIO_IMPORT_NO_AUDIO_FILES');
       }
+      const memoItems = parsed.items.filter(isResearchMemoItem);
+      if (parsed.items.length && !memoItems.length) throw new Error('AUDIO_IMPORT_NOT_RESEARCH_MEMO');
       const data = await getListData(['pendingAudio', 'downloadedAudioHistory']);
-      const incoming = parsed.items.filter(item => !item.groupId || inGroup(item, currentGroupId))
+      const incoming = memoItems.filter(item => !item.groupId || inGroup(item, currentGroupId))
         .map(item => ({ ...item, groupId: item.groupId || currentGroupId }));
       if (parsed.items.length && !incoming.length) throw new Error('响应中的音频属于其他星球。');
       const merged = mergeImportedAudioItems(
@@ -503,7 +580,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       FILE_IMPORT_JSON_INVALID: '导入失败：粘贴内容不是有效 JSON。',
       FILE_IMPORT_RESPONSE_NOT_SUCCEEDED: '导入失败：接口响应未返回成功状态。',
       FILE_IMPORT_TOPICS_MISSING: '导入失败：未找到 resp_data.topics。',
-      FILE_IMPORT_NO_PDF_FILES: '导入失败：响应中没有可导入的 PDF 文件。'
+      FILE_IMPORT_NO_PDF_FILES: '导入失败：响应中没有可导入的 PDF 文件。',
+      FILE_IMPORT_NOT_FOREIGN_RESEARCH: '导入失败：无法确认文件属于外资研报。请打开外资研报专题自动采集。'
     };
     return messages[error?.message] || `导入失败：${error?.message || 'UNKNOWN_ERROR'}`;
   }
@@ -531,8 +609,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     try {
       const parsed = parseFileSearchResponse(rawResponse);
       if (parsed.items.length === 0) throw new Error('FILE_IMPORT_NO_PDF_FILES');
+      const foreignItems = parsed.items.filter(isForeignResearchPdf);
+      if (!foreignItems.length) throw new Error('FILE_IMPORT_NOT_FOREIGN_RESEARCH');
       const data = await getListData(['pendingFiles', 'downloadedHistory']);
-      const incoming = parsed.items.filter(item => !item.groupId || inGroup(item, currentGroupId))
+      const incoming = foreignItems.filter(item => !item.groupId || inGroup(item, currentGroupId))
         .map(item => ({ ...item, groupId: item.groupId || currentGroupId }));
       if (!incoming.length) throw new Error('响应中的 PDF 属于其他星球。');
       const merged = mergeImportedFileItems(
@@ -553,9 +633,15 @@ document.addEventListener('DOMContentLoaded', async () => {
   };
 
   btnDeepScanAudio.onclick = async () => {
+    const { pendingAudio = [] } = await getListData('pendingAudio');
+    const filterNames = pendingAudio.filter(isResearchMemoItem).map(audio => audio.name);
+    if (!filterNames.length) {
+      alert('暂无已识别的调研纪要音频，请先打开调研纪要专题。');
+      return;
+    }
     btnDeepScanAudio.style.display = 'none';
     btnStopDeepAudio.style.display = 'inline-block';
-    const res = await safeSendMessage({ type: 'DEEP_SCAN_AUDIO' });
+    const res = await safeSendMessage({ type: 'DEEP_SCAN_AUDIO', payload: { filterNames } });
     if (!res) alert('音频深度扫描启动失败，请确认当前在音频搜索页并已刷新。');
     else await showLog(`音频下载量获取完成：更新 ${res.count || 0} 条，失败 ${res.failed || 0} 条。`);
     btnDeepScanAudio.style.display = 'inline-block';
@@ -579,7 +665,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const data = await getListData(['pendingAudio', 'downloadedAudioHistory']);
       const downloadedAudioHistory = data.downloadedAudioHistory || [];
       let audioItems = (data.pendingAudio || []).filter(a => (
-        a.status !== 'done'
+        isResearchMemoItem(a) && a.status !== 'done'
         && !wasDownloaded(downloadedAudioHistory, a)
         && (minCount <= 0 || (a.downloadCount || 0) >= minCount)
         && isWithinUploadRange(a, uploadStartMs, uploadEndMs)
@@ -623,6 +709,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           uploadStartMs,
           uploadEndMs,
           sort: audioSort.value,
+          audioScope: 'research-memo',
           filterNames: audioToDownload.map(a => a.name)
         }
       });
@@ -635,7 +722,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const uploadEndMs = getDateTimeInputMs('audio-upload-end-time');
     const data = await getListData(['pendingAudio']);
     const failedAudio = (data.pendingAudio || []).filter(a => (
-      a.status === 'failed'
+      isResearchMemoItem(a) && a.status === 'failed'
       && (minCount <= 0 || (a.downloadCount || 0) >= minCount)
       && isWithinUploadRange(a, uploadStartMs, uploadEndMs)
     ));
@@ -653,6 +740,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         uploadStartMs,
         uploadEndMs,
         sort: audioSort.value,
+        audioScope: 'research-memo',
         filterNames: failedAudio.map(a => a.name)
       }
     });
@@ -690,6 +778,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         uploadStartMs,
         uploadEndMs,
         sort: audioPdfSort.value,
+        pdfScope: 'research-memo',
         filterNames: selected.map(item => item.name)
       }
     });
@@ -721,13 +810,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         minCount,
         uploadStartMs,
         uploadEndMs,
+        pdfScope: 'research-memo',
         sort: audioPdfSort.value
       }
     });
   };
 
   btnStopAudioPdf.onclick = () => chrome.runtime.sendMessage({ type: 'STOP_BATCH_DOWNLOAD' });
-  btnSyncAudioPdfHistory.onclick = () => syncRemoteHistory('pdf', btnSyncAudioPdfHistory);
+  btnSyncAudioPdfHistory.onclick = () => syncRemoteHistory('pdf', btnSyncAudioPdfHistory, 'research-memo');
 
   btnExportAudioPdf.onclick = async () => {
     const { pendingFiles = [] } = await getListData('pendingFiles');
@@ -750,12 +840,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     URL.revokeObjectURL(url);
   };
   btnExportAudioPdfJson.onclick = () => exportListJson('audio-pdf');
+  btnPushAudioPdf.onclick = () => pushListToAnalysis('audio-pdf', btnPushAudioPdf);
 
   btnStopAudio.onclick = () => chrome.runtime.sendMessage({ type: 'STOP_BATCH_DOWNLOAD' });
 
   btnExportAudio.onclick = async () => {
     const data = await getListData(['pendingAudio']);
-    const items = data.pendingAudio || [];
+    const items = (data.pendingAudio || []).filter(isResearchMemoItem);
     if (items.length === 0) {
       alert('列表为空，无可导出数据');
       return;
@@ -785,22 +876,34 @@ document.addEventListener('DOMContentLoaded', async () => {
   };
 
   btnExportAudioJson.onclick = () => exportListJson('audio');
+  btnPushAudio.onclick = () => pushListToAnalysis('audio', btnPushAudio);
 
   btnClearAudio.onclick = async () => {
     if (confirm('确定清空音频列表？下载记录将保留，用于避免重复下载。')) {
-      await getListData([]);
-      await setListData({ pendingAudio: [] });
+      const { pendingAudio = [] } = await getListData('pendingAudio');
+      const retained = pendingAudio.flatMap(audio => {
+        if (!isResearchMemoItem(audio)) return [audio];
+        const topicTags = audio.topicTags.filter(tag => tag !== RESEARCH_MEMO_TAG);
+        return topicTags.length ? [{ ...audio, topicTags }] : [];
+      });
+      await setListData({ pendingAudio: retained });
       renderFromStorage();
     }
   };
 
   btnClearAudioHistory.onclick = async () => {
     if (confirm('确定清除音频下载记录？已完成的音频会重新变为可下载。')) {
-      const data = await getListData(['pendingAudio']);
+      const data = await getListData(['pendingAudio', 'downloadedAudioHistory']);
+      const memoItems = (data.pendingAudio || []).filter(isResearchMemoItem);
+      const memoKeys = new Set(memoItems.flatMap(item => [historyKey(item), scopedHistoryKey(item, 'research-memo')]));
+      const otherKeys = new Set((data.pendingAudio || []).filter(item => !isResearchMemoItem(item)).map(historyKey));
       const pendingAudio = (data.pendingAudio || []).map(a => (
-        a.status === 'done' ? { ...a, status: 'pending' } : a
+        isResearchMemoItem(a) && a.status === 'done' ? { ...a, status: 'pending' } : a
       ));
-      await setListData({ downloadedAudioHistory: [], pendingAudio });
+      const downloadedAudioHistory = (data.downloadedAudioHistory || []).filter(key => (
+        historyInGroup(key, currentGroupId) && (!memoKeys.has(key) || otherKeys.has(key))
+      ));
+      await setListData({ downloadedAudioHistory, pendingAudio });
       renderFromStorage();
     }
   };
@@ -819,9 +922,15 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // 深度扫描获取下载量
   btnDeepScan.onclick = async () => {
+    const { pendingFiles = [] } = await getListData('pendingFiles');
+    const filterNames = pendingFiles.filter(isForeignResearchPdf).map(file => file.name);
+    if (!filterNames.length) {
+      alert('暂无已识别的外资研报，请先打开外资研报专题。');
+      return;
+    }
     btnDeepScan.style.display = 'none';
     btnStopDeep.style.display = 'inline-block';
-    const res = await safeSendMessage({ type: 'DEEP_SCAN' });
+    const res = await safeSendMessage({ type: 'DEEP_SCAN', payload: { filterNames } });
     if (!res) alert('深度扫描启动失败，请确认当前在文件列表页并已刷新。');
     else await showLog(`文件下载量获取完成：更新 ${res.count || 0} 条，失败 ${res.failed || 0} 条。`);
     btnDeepScan.style.display = 'inline-block';
@@ -846,7 +955,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     
     // 应用当前筛选
     let filesToDownload = (data.pendingFiles || []).filter(f => (
-      f.status !== 'done' && !wasDownloaded(downloadedHistory, f)
+      isForeignResearchPdf(f) && f.status !== 'done' && !wasDownloaded(downloadedHistory, f)
     ));
     if (currentFilter) {
       const keywords = currentFilter.split('|');
@@ -866,6 +975,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       payload: {
         limit,
         minCount,
+        pdfScope: 'foreign-research',
         filterNames: filesToDownload.map(f => f.name),
         sort: selectSort.value,
         uploadStartMs,
@@ -881,7 +991,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const data = await getListData(['pendingFiles']);
     const currentFilter = selectInst.value;
 
-    let failedFiles = (data.pendingFiles || []).filter(f => f.status === 'failed');
+    let failedFiles = (data.pendingFiles || []).filter(f => isForeignResearchPdf(f) && f.status === 'failed');
     if (currentFilter) {
       const keywords = currentFilter.split('|');
       failedFiles = failedFiles.filter(f => keywords.some(k => f.name.toLowerCase().includes(k.toLowerCase())));
@@ -904,6 +1014,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       type: 'START_RETRY_FAILED_DOWNLOAD',
       payload: {
         filterNames: failedFiles.map(f => f.name),
+        pdfScope: 'foreign-research',
         sort: selectSort.value,
         minCount,
         uploadStartMs,
@@ -917,13 +1028,14 @@ document.addEventListener('DOMContentLoaded', async () => {
   // 导出列表数据
   btnExportList.onclick = async () => {
     const { pendingFiles = [] } = await getListData('pendingFiles');
-    if (pendingFiles.length === 0) {
+    const files = pendingFiles.filter(isForeignResearchPdf);
+    if (files.length === 0) {
       alert('列表为空，无可导出数据');
       return;
     }
     // CSV 内容构建 (带 BOM 以支持 Excel 中文)
     let csvContent = '\uFEFF文件名,下载次数,上传时间,状态\n';
-    pendingFiles.forEach(f => {
+    files.forEach(f => {
       const name = f.name.includes(',') ? `"${f.name}"` : f.name;
       csvContent += `${name},${f.downloadCount || 0},${f.uploadTime || '-'},${f.status}\n`;
     });
@@ -937,12 +1049,18 @@ document.addEventListener('DOMContentLoaded', async () => {
   };
 
   btnExportListJson.onclick = () => exportListJson('pdf');
+  btnPushFileList.onclick = () => pushListToAnalysis('pdf', btnPushFileList);
 
   // 清空 & 导出管理
   btnClearFiles.onclick = async () => {
     if (confirm('确定清空当前文件列表？已下载历史会保留，之后重新扫描仍会跳过已下载文件。')) {
-      await getListData([]);
-      await setListData({ pendingFiles: [] });
+      const { pendingFiles = [] } = await getListData('pendingFiles');
+      const retained = pendingFiles.flatMap(file => {
+        if (!isForeignResearchPdf(file)) return [file];
+        const topicTags = file.topicTags.filter(tag => tag !== FOREIGN_RESEARCH_TAG);
+        return topicTags.length ? [{ ...file, topicTags }] : [];
+      });
+      await setListData({ pendingFiles: retained });
       renderFromStorage();
     }
   };
@@ -993,7 +1111,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     const revision = ++renderRevision;
     const data = await getListData(['pendingFiles', 'pendingAudio', 'downloadedHistory', 'downloadedAudioHistory', 'logs', 'isDownloading', 'batchDownloadProgress']);
     if (revision !== renderRevision) return;
-    let files = data.pendingFiles || [];
+    const foreignFiles = (data.pendingFiles || []).filter(isForeignResearchPdf);
+    let files = foreignFiles;
     const downloadedHistory = data.downloadedHistory || [];
     const downloadedAudioHistory = data.downloadedAudioHistory || [];
     let audioPdfItems = filterItemsByUploadRange(
@@ -1005,7 +1124,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const audioUploadStartMs = getDateTimeInputMs('audio-upload-start-time');
     const audioUploadEndMs = getDateTimeInputMs('audio-upload-end-time');
     let audioItems = (data.pendingAudio || []).filter(a => (
-      isWithinUploadRange(a, audioUploadStartMs, audioUploadEndMs)
+      isResearchMemoItem(a) && isWithinUploadRange(a, audioUploadStartMs, audioUploadEndMs)
     ));
     const isDownloading = data.isDownloading || false;
 
@@ -1046,10 +1165,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 3. 渲染
     document.getElementById('count-found').innerText = files.length;
     document.getElementById('count-today').innerText = files.filter(isUploadedToday).length;
-    document.getElementById('count-done').innerText = (data.pendingFiles || []).filter(f => f.status === 'done').length;
+    document.getElementById('count-done').innerText = foreignFiles.filter(f => f.status === 'done').length;
 
     fileListEl.innerHTML = files.length === 0 
-      ? '<li class="empty-hint">无内容</li>'
+      ? `<li class="empty-hint">${foreignFiles.length ? '当前筛选下无内容' : '请先打开外资研报专题并加载内容'}</li>`
       : files.map(f => {
         const isDownloaded = f.status === 'done' || wasDownloaded(downloadedHistory, f);
         return `
@@ -1065,8 +1184,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       }).join('');
 
     // 单个下载按钮绑定
-    document.querySelectorAll('.btn-single-dl').forEach(btn => {
-      btn.onclick = (e) => chrome.runtime.sendMessage({ type: 'START_SINGLE_DOWNLOAD', payload: { fileName: e.target.dataset.name } });
+    fileListEl.querySelectorAll('.btn-single-dl').forEach(btn => {
+      btn.onclick = (e) => chrome.runtime.sendMessage({ type: 'START_SINGLE_DOWNLOAD', payload: { fileName: e.target.dataset.name, pdfScope: 'foreign-research' } });
     });
 
     const audioPdfFoundCountEl = document.getElementById('audio-pdf-found-count');
@@ -1090,7 +1209,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       audioPdfListEl.querySelectorAll('.btn-single-dl').forEach(btn => {
         btn.onclick = (event) => chrome.runtime.sendMessage({
           type: 'START_SINGLE_DOWNLOAD',
-          payload: { fileName: event.currentTarget.dataset.name }
+          payload: { fileName: event.currentTarget.dataset.name, pdfScope: 'research-memo' }
         });
       });
     }
@@ -1107,7 +1226,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     if (audioListEl) {
       audioListEl.innerHTML = audioItems.length === 0 
-        ? '<li class="empty-hint">进入音频搜索页后点击“扫描”</li>'
+        ? '<li class="empty-hint">请先打开调研纪要专题并加载内容</li>'
         : audioItems.map(a => {
           const isAudioDownloaded = a.status === 'done' || wasDownloaded(downloadedAudioHistory, a);
           const workflow = getMp3VideoWorkflowDisplay(a.mp3VideoWorkflow);
@@ -1126,7 +1245,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       // 音频下载按钮绑定
       document.querySelectorAll('.btn-single-audio-dl').forEach(btn => {
-        btn.onclick = (e) => chrome.runtime.sendMessage({ type: 'START_SINGLE_AUDIO_DOWNLOAD', payload: { fileName: e.target.dataset.name } });
+        btn.onclick = (e) => chrome.runtime.sendMessage({ type: 'START_SINGLE_AUDIO_DOWNLOAD', payload: { fileName: e.target.dataset.name, audioScope: 'research-memo' } });
       });
 
       // 点击文件名快速填入“截止到”
