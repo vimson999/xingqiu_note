@@ -100,6 +100,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const btnExportAudioPdf = document.getElementById('btn-export-audio-pdf');
   const btnExportAudioPdfJson = document.getElementById('btn-export-audio-pdf-json');
   const btnPushAudioPdf = document.getElementById('btn-push-audio-pdf');
+  const btnClearAudioPdf = document.getElementById('btn-clear-audio-pdf');
   const audioPdfSort = document.getElementById('audio-pdf-sort');
   const audioPdfVariant = document.getElementById('audio-pdf-variant');
   const audioPdfListEl = document.getElementById('audio-pdf-list');
@@ -841,6 +842,17 @@ document.addEventListener('DOMContentLoaded', async () => {
   };
   btnExportAudioPdfJson.onclick = () => exportListJson('audio-pdf');
   btnPushAudioPdf.onclick = () => pushListToAnalysis('audio-pdf', btnPushAudioPdf);
+  btnClearAudioPdf.onclick = async () => {
+    if (!confirm('确定清空当前星球的全部调研纪要 PDF 列表？已下载记录会保留。')) return;
+    const { pendingFiles = [] } = await getListData('pendingFiles');
+    const retained = pendingFiles.flatMap(file => {
+      if (!isResearchMemoPdf(file)) return [file];
+      const topicTags = file.topicTags.filter(tag => tag !== RESEARCH_MEMO_TAG);
+      return topicTags.length ? [{ ...file, topicTags }] : [];
+    });
+    await setListData({ pendingFiles: retained });
+    await renderFromStorage();
+  };
 
   btnStopAudio.onclick = () => chrome.runtime.sendMessage({ type: 'STOP_BATCH_DOWNLOAD' });
 

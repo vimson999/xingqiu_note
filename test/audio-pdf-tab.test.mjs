@@ -15,7 +15,7 @@ test('adds a research memo PDF tab with its own list and download controls', () 
     'audio-pdf-upload-start-time', 'audio-pdf-upload-end-time',
     'btn-batch-audio-pdf', 'btn-stop-audio-pdf', 'btn-retry-failed-audio-pdf',
     'btn-sync-audio-pdf-history', 'btn-export-audio-pdf', 'btn-export-audio-pdf-json',
-    'btn-push-audio-pdf', 'audio-pdf-push-status', 'audio-pdf-list'
+    'btn-push-audio-pdf', 'btn-clear-audio-pdf', 'audio-pdf-push-status', 'audio-pdf-list'
   ]) {
     assert.ok(panel.includes(`id="${id}"`), `missing ${id}`);
   }

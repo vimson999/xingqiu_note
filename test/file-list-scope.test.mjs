@@ -247,3 +247,34 @@ test('audio PDF display, exports and batch exclude PDFs from other topics', asyn
   assert.deepEqual(batch.payload.filterNames, ['纪要.pdf']);
   assert.equal(batch.payload.pdfScope, 'research-memo');
 });
+
+test('clearing audio PDFs preserves other topics, groups and download history', async t => {
+  const otherGroup = { fileId: 'other-memo', name: '其他星球纪要.pdf', groupId: '123',
+    topicTags: ['调研纪要'], status: 'done' };
+  const history = ['scope:research-memo:纪要.pdf', 'scope:foreign-research:交叉.pdf'];
+  const popup = await openPopup(t, [...files, otherGroup], audios, { downloadedHistory: history });
+  const clear = popup.element('btn-clear-audio-pdf');
+  assert.equal(typeof clear.onclick, 'function', 'audio PDF clear button should be wired');
+  await clear.onclick();
+
+  assert.equal(popup.storage.pendingFiles.some(item => item.fileId === 'memo'), false);
+  assert.deepEqual(popup.storage.pendingFiles.find(item => item.fileId === 'both').topicTags, ['外资研报']);
+  assert.equal(popup.storage.pendingFiles.find(item => item.fileId === 'both').status, 'done');
+  for (const id of ['foreign', 'unknown', 'another-group', 'other-memo']) {
+    assert.ok(popup.storage.pendingFiles.some(item => item.fileId === id));
+  }
+  assert.deepEqual(popup.storage.pendingAudio, audios);
+  assert.deepEqual(popup.storage.downloadedHistory, history);
+  assert.equal(popup.element('audio-pdf-found-count').innerText, 0);
+  assert.doesNotMatch(popup.element('audio-pdf-list').innerHTML, /纪要\.pdf|交叉\.pdf/);
+});
+
+test('cancelling audio PDF clearing leaves all stored data untouched', async t => {
+  const popup = await openPopup(t, files, audios, { downloadedHistory: ['纪要.pdf'] });
+  const before = structuredClone(popup.storage);
+  const clear = popup.element('btn-clear-audio-pdf');
+  assert.equal(typeof clear.onclick, 'function', 'audio PDF clear button should be wired');
+  globalThis.confirm = () => false;
+  await clear.onclick();
+  assert.deepEqual(popup.storage, before);
+});
